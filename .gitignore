@@ -1,0 +1,8 @@
+.env
+sent_alerts.json
+monitor.log
+logs/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

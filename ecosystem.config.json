@@ -1,0 +1,24 @@
+{
+  "apps": [
+    {
+      "name": "bandi-monitor",
+      "script": "monitor.py",
+      "interpreter": "python",
+      "exec_mode": "fork",
+      "instances": 1,
+      "cwd": ".",
+      "autorestart": true,
+      "watch": false,
+      "max_memory_restart": "300M",
+      "restart_delay": 5000,
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8"
+      },
+      "log_date_format": "YYYY-MM-DD HH:mm:ss",
+      "out_file": "logs/pm2_out.log",
+      "error_file": "logs/pm2_err.log",
+      "merge_logs": false
+    }
+  ]
+}
