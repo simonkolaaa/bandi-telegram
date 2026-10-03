@@ -2,14 +2,14 @@
   "apps": [
     {
       "name": "bandi-monitor",
-      "script": "monitor.py",
+      "script": "main.py",
       "interpreter": "python",
       "exec_mode": "fork",
       "instances": 1,
       "cwd": ".",
       "autorestart": true,
       "watch": false,
-      "max_memory_restart": "300M",
+      "max_memory_restart": "400M",
       "restart_delay": 5000,
       "env": {
         "PYTHONUNBUFFERED": "1",
@@ -22,3 +22,4 @@
     }
   ]
 }
+
