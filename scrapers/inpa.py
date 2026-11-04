@@ -1,6 +1,7 @@
 import asyncio
 import re
 import logging
+import httpx
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from core.config import (
@@ -8,179 +9,280 @@ from core.config import (
     KEYWORDS_INPA_POLIZIA_INCLUDE,
     KEYWORDS_INPA_EXCLUDE,
     INPA_SEARCH,
+    INPA_DETAIL_URL,
+    INPA_API_SEARCH,
     INPA_REGION_EMILIA,
+    INPA_PROVINCE_CODE,
     INPA_COMUNI,
     PAGE_TIMEOUT,
-    ELEMENT_TIMEOUT,
 )
 from core.db import is_alert_sent, mark_alert_sent
 from core.notifier import send_telegram_message
-from core.helpers import matches_keywords, excluded_by_keywords, is_recent
-from core.js_snippets import JS_COLLECT_LINKS, JS_INPA_CARDS
+from core.helpers import (
+    excluded_by_keywords,
+    find_matching_keywords,
+    format_telegram_alert,
+    is_recent,
+    strip_html,
+)
+from core.js_snippets import JS_INPA_CARDS
 
 log = logging.getLogger("bandi-monitor.inpa")
 
-async def _inpa_api_search(
-    keywords: list[str], include_kw: list[str], exclude_kw: list[str],
-    prefix: str, label: str, provincia: str = "", comune: str = "", max_pages: int = 3,
-) -> list[dict]:
-    log.info(f"[InPA-API/{prefix}] REST API InPA risponde 403 — salto direttamente a Playwright.")
-    return []
+_API_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "Origin": "https://www.inpa.gov.it",
+    "Referer": "https://www.inpa.gov.it/",
+    "Content-Type": "application/json",
+}
 
-async def _inpa_playwright_search(
+
+def _parse_api_bando(raw: dict, include_kw: list[str], exclude_kw: list[str], prefix: str, default_label: str) -> dict | None:
+    """Converte un elemento JSON dell'API InPA in un dict normalizzato se supera i filtri."""
+    bando_id   = raw.get("id") or ""
+    title      = (raw.get("titolo") or "").strip()
+    desc_breve = strip_html(raw.get("descrizioneBreve") or raw.get("descrizione") or "")
+    figura     = (raw.get("figuraRicercata") or "").strip()
+    enti_list  = raw.get("entiRiferimento") or []
+    ente_str   = ", ".join(enti_list) if isinstance(enti_list, list) else str(enti_list or "")
+    pub_date   = (raw.get("dataPubblicazione") or "").strip()
+    scad_date  = (raw.get("dataScadenza") or "").strip()
+    sedi_list  = raw.get("sedi") or []
+    sedi_str   = ", ".join(sedi_list) if isinstance(sedi_list, list) else str(sedi_list or "")
+
+    if not title:
+        return None
+
+    search_blob = f"{title} {figura} {ente_str}"
+    full_blob   = f"{search_blob} {desc_breve}"
+    if excluded_by_keywords(full_blob, exclude_kw):
+        log.info(f"[InPA-API/{prefix}] ESCLUSO: {title[:80]}")
+        return None
+
+    matched = find_matching_keywords(search_blob, include_kw)
+    if not matched:
+        return None
+
+    if not is_recent(pub_date, title):
+        log.info(f"[InPA-API/{prefix}] SKIP (troppo vecchio {pub_date[:10]}): {title[:75]}")
+        return None
+
+    href = f"{INPA_DETAIL_URL}{bando_id}" if bando_id else INPA_SEARCH
+    slug = re.sub(r"\s+", " ", title.lower()[:120])
+    identifier = f"{prefix}::{href if bando_id else slug}"
+    if is_alert_sent(identifier):
+        return None
+
+    return {
+        "identifier": identifier,
+        "title":      title,
+        "href":       href,
+        "ente":       ente_str,
+        "scadenza":   scad_date,
+        "dateStr":    pub_date,
+        "preview":    f"Figura: {figura}. {desc_breve}" if figura else desc_breve,
+        "matched_kw": matched,
+        "label":      sedi_str or default_label,
+    }
+
+
+async def _inpa_api_query(payload: dict, max_pages: int = 2, size: int = 30) -> list[dict]:
+    """Esegue una query POST sull'endpoint ufficiale `search-better` di InPA."""
+    results = []
+    async with httpx.AsyncClient(timeout=20, headers=_API_HEADERS) as client:
+        for page_idx in range(max_pages):
+            url = f"{INPA_API_SEARCH}?page={page_idx}&size={size}"
+            resp = await client.post(url, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            content = data.get("content") or []
+            results.extend(content)
+            if data.get("last", True) or len(content) < size:
+                break
+    return results
+
+
+async def _inpa_playwright_fallback(
     page, keywords: list[str], include_kw: list[str], exclude_kw: list[str],
-    prefix: str, label: str, provincia: str = "", comune: str = "", max_pages: int = 2,
+    prefix: str, label: str, provincia: bool = False,
 ) -> list[dict]:
+    """Fallback Playwright sul selettore reale `#dro-results` nel caso l'API REST non risponda."""
     found = []
-    for keyword in keywords:
-        for page_num in range(1, max_pages + 1):
-            params_parts = [f"text={keyword.replace(' ', '+')}", f"page_num={page_num - 1}"]
-            if provincia: params_parts.append(f"regioneId={INPA_REGION_EMILIA}")
-            if comune: params_parts.append(f"ente={comune.replace(' ', '+')}")
-            search_url = f"{INPA_SEARCH}?{'&'.join(params_parts)}"
+    seen_ids = set()
+    for keyword in keywords[:4]:
+        params = [f"text={keyword.replace(' ', '+')}", "status=OPEN", "page_num=0"]
+        if provincia:
+            params.append(f"regioneId={INPA_REGION_EMILIA}")
+        search_url = f"{INPA_SEARCH}?{'&'.join(params)}"
+        try:
+            log.info(f"[InPA-PW/{prefix}] Fallback '{keyword}' → {search_url}")
+            await page.goto(search_url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
+            await page.wait_for_timeout(4500)
 
-            try:
-                log.info(f"[InPA-PW/{prefix}] '{keyword}' pg.{page_num} → {search_url}")
-                await page.goto(search_url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
-                await page.wait_for_timeout(4000)
+            cards = await page.evaluate(JS_INPA_CARDS)
+            for item in cards:
+                title   = (item.get("text") or "").strip()
+                href    = (item.get("href") or "").strip()
+                content = (item.get("content") or "").strip()
+                blob    = f"{title} {content}"
 
-                try:
-                    await page.wait_for_selector(
-                        "app-card-concorso, mat-card, [class*='concorso'], [class*='card'], article, h2, h3",
-                        timeout=ELEMENT_TIMEOUT,
-                    )
-                except PlaywrightTimeoutError:
-                    log.warning(f"[InPA-PW/{prefix}] Nessun elemento dopo attesa — '{keyword}' pg.{page_num}.")
+                if not title or excluded_by_keywords(blob, exclude_kw):
+                    continue
+                matched = find_matching_keywords(blob, include_kw)
+                if not matched:
+                    continue
 
-                links_data = await page.evaluate(JS_COLLECT_LINKS)
-                cards_data = await page.evaluate(JS_INPA_CARDS)
+                slug = re.sub(r"\s+", " ", title.lower()[:120])
+                identifier = f"{prefix}::{href or slug}"
+                if identifier in seen_ids or is_alert_sent(identifier):
+                    continue
+                seen_ids.add(identifier)
 
-                seen_hrefs = set()
-                all_items = []
-                for item in links_data + cards_data:
-                    h = item.get("href", "")
-                    key = h or item.get("text", "")[:80]
-                    if key in seen_hrefs: continue
-                    seen_hrefs.add(key)
-                    all_items.append(item)
-
-                page_has_results = False
-                for item in all_items:
-                    title    = item.get("text", "").strip()
-                    href     = item.get("href", "").strip()
-                    date_str = item.get("dateStr", "").strip()
-
-                    if not title or len(title) < 10: continue
-                    if not matches_keywords(title, include_kw): continue
-                    if excluded_by_keywords(title, exclude_kw):
-                        log.info(f"[InPA-PW/{prefix}] ESCLUSO: {title[:80]}")
-                        continue
-                    if not is_recent(date_str, title):
-                        log.info(f"[InPA-PW/{prefix}] SKIP (troppo vecchio): {title[:80]}")
-                        continue
-
-                    slug = re.sub(r'\s+', ' ', title.lower()[:120])
-                    identifier = f"{prefix}::{href or slug}"
-                    if is_alert_sent(identifier): continue
-
-                    page_has_results = True
-                    found.append({
-                        "identifier": identifier,
-                        "title":      title,
-                        "href":       href,
-                        "ente":       "",
-                        "scadenza":   "",
-                        "keyword":    keyword,
-                        "label":      label,
-                    })
-
-                if not page_has_results and page_num > 1: break
-            except PlaywrightTimeoutError:
-                log.warning(f"[InPA-PW/{prefix}] Timeout — '{keyword}' pg.{page_num} — salto.")
-                break
-            except Exception as exc:
-                log.error(f"[InPA-PW/{prefix}] Errore — '{keyword}' pg.{page_num}: {exc}")
-                break
-            await asyncio.sleep(1.5)
+                found.append({
+                    "identifier": identifier,
+                    "title":      title,
+                    "href":       href or INPA_SEARCH,
+                    "ente":       "",
+                    "scadenza":   "",
+                    "dateStr":    "",
+                    "preview":    content,
+                    "matched_kw": matched,
+                    "label":      label,
+                })
+        except PlaywrightTimeoutError:
+            log.warning(f"[InPA-PW/{prefix}] Timeout su '{keyword}'.")
+        except Exception as exc:
+            log.error(f"[InPA-PW/{prefix}] Errore su '{keyword}': {exc}")
     return found
 
-def _build_inpa_message(item: dict, emoji: str, header: str, geo_label: str, hashtags: str) -> str:
-    title    = item.get("title", "").strip()
-    href     = item.get("href", "").strip()
-    ente     = item.get("ente", "").strip()
-    scadenza = item.get("scadenza", "").strip()
-    keyword  = item.get("keyword", "").strip()
 
-    ente_line     = f"\n🏛️ Ente: <b>{ente}</b>"     if ente     else ""
-    scadenza_line = f"\n⏰ Scadenza: <b>{scadenza}</b>" if scadenza else ""
-    geo_line      = f"\n📍 {geo_label}"               if geo_label else ""
-
-    return (
-        f"{emoji} <b>{header}</b>\n"
-        f"{geo_line}{ente_line}{scadenza_line}\n\n"
-        f"🔎 Ricerca: <b>{keyword}</b>\n"
-        f"📌 <b>{title}</b>\n"
-        f"🔗 <a href='{href}'>{href or INPA_SEARCH}</a>\n\n"
-        f"{hashtags}"
-    )
-
-async def check_inpa_locale(page) -> None:
+async def check_inpa_locale(page) -> int:
     target = "InPA-Locale"
-    log.info(f"[{target}] === Avvio scansione provincia Rimini ===")
+    log.info(f"[{target}] === Avvio scansione Provincia di Rimini / Valconca ===")
 
-    all_found = []
+    found_map: dict[str, dict] = {}
+    api_ok = False
+
     try:
-        api_results = await _inpa_api_search(
-            KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_EXCLUDE,
-            "inpa-locale", "Provincia di Rimini", provincia="Rimini", max_pages=3
-        )
-        if api_results: all_found = api_results
-    except Exception as exc: log.warning(f"[{target}] API JSON errore ({exc}) — passo a Playwright.")
+        # 1. Tutti i bandi APERTI nella provincia di Rimini (provinciaCodice="RN")
+        raw_rn = await _inpa_api_query({
+            "text": None,
+            "categoriaId": None,
+            "regioneId": INPA_REGION_EMILIA,
+            "provinciaCodice": INPA_PROVINCE_CODE,
+            "status": ["OPEN"],
+            "searchOnDataPubblicazione": True,
+        }, max_pages=2, size=30)
+        api_ok = True
+        log.info(f"[{target}] API provincia RN: {len(raw_rn)} bandi aperti trovati.")
 
-    if not all_found:
-        all_found = await _inpa_playwright_search(
-            page, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_EXCLUDE,
-            "inpa-locale", "Provincia di Rimini", provincia="Rimini", max_pages=2
-        )
+        for r in raw_rn:
+            parsed = _parse_api_bando(r, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-locale", "Provincia di Rimini")
+            if parsed:
+                found_map[parsed["identifier"]] = parsed
+
+        # 2. Ricerca specifica per Ente sui Comuni / Unione Valconca
         for comune in INPA_COMUNI:
-            all_found.extend(await _inpa_playwright_search(
-                page, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_EXCLUDE,
-                "inpa-locale", f"Comune di {comune}", comune=comune, max_pages=1
-            ))
+            raw_comune = await _inpa_api_query({
+                "text": None,
+                "status": ["OPEN"],
+                "enteRiferimentoName": comune,
+                "searchOnDataPubblicazione": True,
+            }, max_pages=1, size=20)
+            for r in raw_comune:
+                parsed = _parse_api_bando(r, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-locale", f"Ente: {comune}")
+                if parsed:
+                    found_map[parsed["identifier"]] = parsed
 
-    for item in all_found:
-        msg = _build_inpa_message(
-            item, "🏛️", "InPA — Nuovo Concorso (Provincia di Rimini)",
-            item.get("label", "Provincia di Rimini"), "#bandi #inpa #istruttore #concorsi #rimini"
+    except Exception as exc:
+        log.warning(f"[{target}] Errore API search-better ({exc}) — uso fallback Playwright.")
+
+    if not api_ok:
+        pw_items = await _inpa_playwright_fallback(
+            page, KEYWORDS_INPA_LOCALE_INCLUDE, KEYWORDS_INPA_LOCALE_INCLUDE,
+            KEYWORDS_INPA_EXCLUDE, "inpa-locale", "Provincia di Rimini", provincia=True,
+        )
+        for item in pw_items:
+            found_map[item["identifier"]] = item
+
+    sent = 0
+    for item in found_map.values():
+        msg = format_telegram_alert(
+            header="InPA — Nuovo Concorso (Provincia di Rimini)",
+            emoji="🏛️",
+            title=item["title"],
+            href=item["href"],
+            matched_kw=item.get("matched_kw"),
+            date_str=item.get("dateStr", ""),
+            ente=item.get("ente") or item.get("label", ""),
+            scadenza=item.get("scadenza", ""),
+            preview=item.get("preview", ""),
+            hashtags="#bandi #inpa #istruttore #concorsi #rimini",
         )
         await send_telegram_message(msg)
         mark_alert_sent(item["identifier"])
+        sent += 1
         log.info(f"[{target}] ✅ Notificato: {item['title'][:80]}")
+    return sent
 
-async def check_inpa_polizia(page) -> None:
+
+async def check_inpa_polizia(page) -> int:
     target = "InPA-Polizia"
     log.info(f"[{target}] === Avvio scansione nazionale Polizia ===")
 
-    all_found = []
+    found_map: dict[str, dict] = {}
+    api_ok = False
+
+    # Raggruppiamo le query radice per coprire tutte le keyword in pochi secondi via API
+    search_roots = [
+        "Polizia di Stato",
+        "Polizia Locale",
+        "Vigile",
+        "Ispettore Tecnico",
+        "Agente Tecnico",
+        "Telematica",
+        "Istruttore Informatico",
+    ]
+
     try:
-        api_results = await _inpa_api_search(
-            KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE,
-            "inpa-polizia", "", max_pages=3
-        )
-        if api_results: all_found = api_results
-    except Exception as exc: log.warning(f"[{target}] API JSON errore ({exc}) — passo a Playwright.")
+        for root_kw in search_roots:
+            raw_list = await _inpa_api_query({
+                "text": root_kw,
+                "status": ["OPEN"],
+                "searchOnDataPubblicazione": True,
+            }, max_pages=1, size=25)
+            api_ok = True
+            for r in raw_list:
+                parsed = _parse_api_bando(r, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Nazionale")
+                if parsed:
+                    found_map[parsed["identifier"]] = parsed
+    except Exception as exc:
+        log.warning(f"[{target}] Errore API search-better ({exc}) — uso fallback Playwright.")
 
-    if not all_found:
-        all_found = await _inpa_playwright_search(
-            page, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE,
-            "inpa-polizia", "", max_pages=2
+    if not api_ok:
+        pw_items = await _inpa_playwright_fallback(
+            page, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_POLIZIA_INCLUDE,
+            KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Nazionale", provincia=False,
         )
+        for item in pw_items:
+            found_map[item["identifier"]] = item
 
-    for item in all_found:
-        msg = _build_inpa_message(
-            item, "👮", "InPA — Concorso Polizia / Sicurezza (Nazionale)",
-            "", "#bandi #inpa #polizia #concorsi #PS"
+    sent = 0
+    for item in found_map.values():
+        msg = format_telegram_alert(
+            header="InPA — Concorso Polizia / Sicurezza (Nazionale)",
+            emoji="👮",
+            title=item["title"],
+            href=item["href"],
+            matched_kw=item.get("matched_kw"),
+            date_str=item.get("dateStr", ""),
+            ente=item.get("ente", ""),
+            scadenza=item.get("scadenza", ""),
+            preview=item.get("preview", ""),
+            hashtags="#bandi #inpa #polizia #concorsi #PS",
         )
         await send_telegram_message(msg)
         mark_alert_sent(item["identifier"])
+        sent += 1
         log.info(f"[{target}] ✅ Notificato: {item['title'][:80]}")
+    return sent

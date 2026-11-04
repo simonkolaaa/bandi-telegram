@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import sys
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from playwright.async_api import async_playwright
 
-from core.config import CHECK_INTERVAL_SECONDS, PAGE_TIMEOUT
+from core.config import CHECK_INTERVAL_SECONDS, PAGE_TIMEOUT, SEND_CYCLE_REPORT
 from core.notifier import send_telegram_message
 
 from scrapers.usp import check_usp_rimini
@@ -23,11 +24,22 @@ logging.basicConfig(
 )
 log = logging.getLogger("bandi-monitor")
 
-async def run_check_cycle() -> None:
+
+async def run_check_cycle() -> dict[str, int]:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     log.info("=" * 65)
     log.info(f"AVVIO CICLO — {ts}")
     log.info("=" * 65)
+
+    stats: dict[str, int] = {
+        "USP Rimini": 0,
+        "ISISS Gobetti": 0,
+        "InPA (Rimini/Valconca)": 0,
+        "InPA (Polizia Naz.)": 0,
+        "Comuni (Albo/Bandi)": 0,
+        "Istituti Comprensivi": 0,
+        "Polizia di Stato": 0,
+    }
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
@@ -48,25 +60,25 @@ async def run_check_cycle() -> None:
 
         try:
             log.info(">>> TARGET 0: USP Rimini")
-            await check_usp_rimini(page)
+            stats["USP Rimini"] = await check_usp_rimini(page) or 0
 
             log.info(">>> TARGET 1: ISISS Gobetti De Gasperi")
-            await check_gobetti(page)
+            stats["ISISS Gobetti"] = await check_gobetti(page) or 0
 
             log.info(">>> TARGET 2a: Portale InPA — Valconca / Provincia di Rimini")
-            await check_inpa_locale(page)
+            stats["InPA (Rimini/Valconca)"] = await check_inpa_locale(page) or 0
 
             log.info(">>> TARGET 2b: Portale InPA — Polizia (nazionale)")
-            await check_inpa_polizia(page)
+            stats["InPA (Polizia Naz.)"] = await check_inpa_polizia(page) or 0
 
             log.info(">>> TARGET 3: Siti Comunali (Albo Pretorio)")
-            await check_all_comuni(page)
+            stats["Comuni (Albo/Bandi)"] = await check_all_comuni(page) or 0
 
             log.info(">>> TARGET 4: Istituti Comprensivi locali")
-            await check_all_ic(page)
+            stats["Istituti Comprensivi"] = await check_all_ic(page) or 0
 
             log.info(">>> TARGET 5: Polizia di Stato")
-            await check_polizia_di_stato(page)
+            stats["Polizia di Stato"] = await check_polizia_di_stato(page) or 0
 
         except Exception as exc:
             log.error(f"Errore inatteso nel ciclo: {exc}", exc_info=True)
@@ -74,13 +86,51 @@ async def run_check_cycle() -> None:
             await context.close()
             await browser.close()
 
-    log.info(f"CICLO COMPLETATO — {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    total_new = sum(stats.values())
+    now_dt = datetime.now()
+    next_dt = now_dt + timedelta(seconds=CHECK_INTERVAL_SECONDS)
+    log.info(f"CICLO COMPLETATO — {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Nuovi avvisi: {total_new})")
+
+    if SEND_CYCLE_REPORT:
+        lines = [
+            f"📊 <b>Riepilogo Feed 12h — {now_dt.strftime('%d/%m/%Y %H:%M')}</b>",
+            "",
+        ]
+        for label, count in stats.items():
+            icon = "🟢" if count > 0 else "⚪"
+            lines.append(f"{icon} {label}: <b>{count}</b> nuovi")
+
+        lines.append("")
+        if total_new == 0:
+            lines.append("<i>Nessun nuovo bando pubblicato nelle ultime 12 ore.</i>")
+        else:
+            lines.append(f"✅ <b>Totale notificati nel ciclo: {total_new}</b>")
+        lines.append(f"⏳ Prossimo controllo: <code>{next_dt.strftime('%d/%m/%Y %H:%M')}</code>")
+        await send_telegram_message("\n".join(lines))
+
+    return stats
+
+
+async def sleep_wall_clock(seconds: int) -> None:
+    """
+    Attende `seconds` secondi usando l'orologio reale (wall-clock).
+    Su Windows asyncio.sleep() si congela durante la Sospensione/Standby del PC:
+    controllando l'ora reale ogni 60 secondi, appena il PC si risveglia e sono
+    passate 12 ore, il ciclo parte subito senza restare bloccato.
+    """
+    target_ts = time.time() + seconds
+    while True:
+        remaining = target_ts - time.time()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(60.0, remaining))
+
 
 async def main() -> None:
     log.info("🚀 Bandi Monitor Modulare avviato.")
     await send_telegram_message(
-        "🚀 <b>Bandi Monitor Modulare avviato!</b>\n"
-        "Cicli ogni 12 ore."
+        "🚀 <b>Bandi Monitor Modulare attivo!</b>\n"
+        "⏱️ Controllo automatico ogni <b>12 ore</b> con riepilogo di stato."
     )
 
     while True:
@@ -91,7 +141,11 @@ async def main() -> None:
             await send_telegram_message(f"⚠️ <b>Errore critico</b>\n\n<code>{str(exc)[:300]}</code>")
 
         log.info(f"⏳ Prossimo ciclo tra {CHECK_INTERVAL_SECONDS // 3600} ore.")
-        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+        await sleep_wall_clock(CHECK_INTERVAL_SECONDS)
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if len(sys.argv) > 1 and sys.argv[1] == "--once":
+        asyncio.run(run_check_cycle())
+    else:
+        asyncio.run(main())

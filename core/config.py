@@ -5,95 +5,202 @@ load_dotenv()
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
-CHECK_INTERVAL_SECONDS = 43200
+CHECK_INTERVAL_SECONDS = 43200  # 12 ore
 MAX_ITEM_AGE_DAYS = 15
+SEND_CYCLE_REPORT = True  # Invia riepilogo feed su Telegram ogni 12 ore
 
-# TARGET 0 — USP Rimini
-KEYWORDS_USP = ["Interpello", "B-16", "Informatica", "ADSS", "Sostegno superiore", "Assistente Tecnico", "AT informatica", "AT area informatica"]
+# ---------------------------------------------------------------------------
+# TARGET 0 — USP Rimini (RSS + HTML)
+# ---------------------------------------------------------------------------
+KEYWORDS_USP = [
+    "Interpello",
+    "B-16",
+    "B16",
+    "Informatica",
+    "ADSS",
+    "Sostegno superiore",
+    "Assistente Tecnico",
+    "AT informatica",
+    "AT area informatica",
+]
+USP_FEEDS = [
+    "https://rn.istruzioneer.gov.it/feed/",
+    "https://www.istruzioneer.gov.it/feed/",
+]
 USP_URLS = [
     "https://rn.istruzioneer.gov.it/",
     "https://rn.istruzioneer.gov.it/?s=interpello",
     "https://rn.istruzioneer.gov.it/?s=B-16",
-    "https://www.istruzioneer.gov.it/",
-    "https://www.istruzioneer.gov.it/category/avvisi-incarichi-dirigenziali-ii-fascia/",
     "https://www.istruzioneer.gov.it/albo-pretorio",
-    "https://www.istruzioneer.gov.it/amministrazione-trasparente/",
     "https://www.istruzioneer.gov.it/amministrazione-trasparente/bandi-di-concorso",
     "https://www.istruzioneer.gov.it/?s=interpello+rimini",
     "https://www.istruzioneer.gov.it/?s=B-16+rimini",
     "https://www.istruzioneer.gov.it/?s=assistente+tecnico+rimini",
 ]
 
-# TARGET 1 — ISISS Gobetti
-KEYWORDS_GOBETTI = ["B-16", "Informatica", "ADSS", "Sostegno", "Assistente Tecnico"]
+# ---------------------------------------------------------------------------
+# TARGET 1 — ISISS Gobetti De Gasperi (RSS + HTML)
+# ---------------------------------------------------------------------------
+KEYWORDS_GOBETTI = [
+    "B-16",
+    "B16",
+    "Informatica",
+    "ADSS",
+    "Sostegno",
+    "Assistente Tecnico",
+    "Interpello",
+]
+GOBETTI_FEEDS = [
+    "https://www.isissgobetti.edu.it/feed/",
+]
 GOBETTI_URLS = [
-    "https://www.isissgobetti.edu.it",
-    "https://www.isissgobetti.edu.it/argomento/albo-sindacale/",
     "https://www.isissgobetti.edu.it/argomento/concorsi/",
     "https://www.isissgobetti.edu.it/albo-pretorio",
     "https://www.isissgobetti.edu.it/tipologia-servizio/personale-scolastico/",
     "https://www.isissgobetti.edu.it/amministrazione-trasparente/bandi-di-concorso",
-    "https://www.isissgobetti.edu.it/index.php/avvisi",
-    "https://www.isissgobetti.edu.it/index.php/circolari",
 ]
 
-# TARGET 2 — INPA
+# ---------------------------------------------------------------------------
+# TARGET 2 — Portale InPA (REST API search-better + Fallback Playwright)
+# ---------------------------------------------------------------------------
 INPA_PROVINCE_LOCALE = ["Rimini"]
-INPA_COMUNI = ["San Clemente", "Morciano di Romagna", "Misano Adriatico", "Rimini"]
-KEYWORDS_INPA_LOCALE_INCLUDE = ["Istruttore Informatico", "Istruttore Amministrativo", "Polizia Locale", "Agente di Polizia Locale", "Vigile", "Informatico", "Istruttore", "Operatore", "Assistente"]
-KEYWORDS_INPA_POLIZIA_INCLUDE = ["Polizia di Stato", "Polizia Locale", "Vigile", "Istruttore Informatico", "Istruttore Amministrativo", "Vice Ispettore", "Sovrintendente", "Ispettore Tecnico", "Assistente Tecnico", "Agente Tecnico", "Telematica", "Informatica Polizia", "Operatore Tecnico Polizia"]
-KEYWORDS_INPA_EXCLUDE = ["Funzionario", "Categoria D", "Cat. D", "Cat D", "Direttore", "Dirigente"]
+INPA_PROVINCE_CODE   = "RN"
+INPA_COMUNI = ["San Clemente", "Morciano di Romagna", "Misano Adriatico", "Rimini", "Unione Valconca"]
+KEYWORDS_INPA_LOCALE_INCLUDE = [
+    "Istruttore Informatico",
+    "Istruttore Amministrativo",
+    "Polizia Locale",
+    "Agente di Polizia Locale",
+    "Vigile",
+    "Informatico",
+    "Istruttore",
+    "Operatore",
+    "Assistente",
+]
+KEYWORDS_INPA_POLIZIA_INCLUDE = [
+    "Polizia di Stato",
+    "Polizia Locale",
+    "Polizia Municipale",
+    "Vigile",
+    "Istruttore di Vigilanza",
+    "Vice Ispettore",
+    "Sovrintendente",
+    "Ispettore Tecnico",
+    "Agente Tecnico",
+    "Informatica Polizia",
+    "Operatore Tecnico Polizia",
+]
+KEYWORDS_INPA_EXCLUDE = [
+    "Funzionario",
+    "Categoria D",
+    "Cat. D",
+    "Cat D",
+    "Direttore",
+    "Dirigente",
+    "Elevate Professionalità",
+]
 INPA_BASE = "https://www.inpa.gov.it"
 INPA_SEARCH = f"{INPA_BASE}/bandi-e-avvisi/"
+INPA_DETAIL_URL = f"{INPA_BASE}/bandi-e-avvisi/dettaglio-bando-avviso/?concorso_id="
+INPA_API_SEARCH = "https://portale.inpa.gov.it/concorsi-smart/api/concorso-public-area/search-better"
 INPA_REGION_EMILIA = "5"
 
-# TARGET 3 — Comuni
-KEYWORDS_COMUNI = ["Polizia Locale", "Istruttore", "Amministrativo", "Informatico", "Ufficio"]
+# ---------------------------------------------------------------------------
+# TARGET 3 — Siti Comunali (RSS + NuvolaPA Albo/Bandi + HTML)
+# ---------------------------------------------------------------------------
+KEYWORDS_COMUNI = [
+    "Polizia Locale",
+    "Istruttore",
+    "Amministrativo",
+    "Informatico",
+    "Concorso",
+    "Selezione pubblica",
+    "Mobilità",
+    "Bando di concorso",
+]
+KEYWORDS_COMUNI_EXCLUDE = [
+    "Funzionario",
+    "Dirigente",
+    "Servizio Civile",
+    "Voucher",
+    "Centri Estivi",
+    "Bando di gara",
+]
 COMUNI_CONFIG = [
     {
         "name":  "Comune di San Clemente",
         "emoji": "\U0001f3d8\ufe0f",
+        "feeds": [
+            "https://comune.sanclemente.rn.it/feed/",
+        ],
         "urls": [
-            "https://comune.sanclemente.rn.it/albo-pretorio",
-            "https://comune.sanclemente.rn.it/amministrazione-trasparente/bandi-di-concorso",
-            "https://comune.sanclemente.rn.it/it-it/amministrazione-trasparente",
+            "https://sanclemente.nuvolapalitalsoft.it/?page_id=753&voceamt=34",
+            "https://sanclemente.nuvolapalitalsoft.it/?page_id=35624",
+            "https://comune.sanclemente.rn.it/novita/",
             "https://comune.sanclemente.rn.it/tipi_notizia/avvisi",
-            "https://comune.sanclemente.rn.it/",
         ],
     },
     {
         "name":  "Comune di Morciano di Romagna",
         "emoji": "\U0001f3d9\ufe0f",
+        "feeds": [
+            "https://comune.morcianodiromagna.rn.it/feed/",
+        ],
         "urls": [
-            "https://comune.morcianodiromagna.rn.it/",
-            "https://comune.morcianodiromagna.rn.it/albo-pretorio",
-            "https://comune.morcianodiromagna.rn.it/amministrazione-trasparente",
+            "https://morcianodiromagna.nuvolapalitalsoft.it/?page_id=753&voceamt=33",
+            "https://morcianodiromagna.nuvolapalitalsoft.it/?page_id=35624",
+            "https://comune.morcianodiromagna.rn.it/novita/",
+            "https://comune.morcianodiromagna.rn.it/tipi_notizia/avvisi",
         ],
     },
     {
         "name":  "Comune di Misano Adriatico",
         "emoji": "\U0001f3d6\ufe0f",
+        "feeds": [],
         "urls": [
             "https://www.comune.misano-adriatico.rn.it/it-it/amministrazione/bandi-di-concorso",
-            "https://www.comune.misano-adriatico.rn.it/albo-pretorio",
             "https://www.comune.misano-adriatico.rn.it/it-it/novita/avvisi",
-            "https://www.comune.misano-adriatico.rn.it/it-it/home",
+            "https://www.comune.misano-adriatico.rn.it/it-it/novita/notizie",
         ],
     },
 ]
 
-# TARGET 4 — IC
-KEYWORDS_IC = ["B-16", "Informatica", "Assistente Tecnico", "AT", "Interpello", "ATA"]
-KEYWORDS_IC_EXCLUDE = ["Laurea", "Categoria A", "Cat. A", "Categoria B", "Cat. B"]
+# ---------------------------------------------------------------------------
+# TARGET 4 — Istituti Comprensivi locali (RSS + HTML)
+# ---------------------------------------------------------------------------
+KEYWORDS_IC = [
+    "B-16",
+    "B16",
+    "Informatica",
+    "Assistente Tecnico",
+    "AT",
+    "Interpello",
+    "ATA",
+]
+KEYWORDS_IC_EXCLUDE = [
+    "Laurea",
+    "Categoria A",
+    "Cat. A",
+    "Categoria B",
+    "Cat. B",
+    "Collaboratore Scolastico",
+    "assemblea sindacale",
+    "sciopero",
+    "ricorso",
+    "elezioni",
+    "proclamazione degli eletti",
+    "posizioni economiche",
+]
 IC_CONFIG = [
     {
         "name":  "IC Valle del Conca (Morciano / San Clemente)",
         "emoji": "\U0001f3eb",
         "cod":   "RNIC80800C",
+        "feeds": [
+            "https://icvalledelconca.edu.it/feed/",
+        ],
         "urls": [
-            "https://icvalledelconca.edu.it/",
             "https://icvalledelconca.edu.it/servizio/albo-pretorio/",
-            "https://icvalledelconca.edu.it/albo-pretorio",
             "https://icvalledelconca.edu.it/argomento/personale-ata/",
             "https://icvalledelconca.edu.it/la-segreteria-comunica/",
             "https://icvalledelconca.edu.it/amministrazione-trasparente/bandi-di-concorso",
@@ -103,8 +210,10 @@ IC_CONFIG = [
         "name":  "IC Misano Adriatico",
         "emoji": "\U0001f3d6\ufe0f",
         "cod":   "RNIC80700L",
+        "feeds": [
+            "https://www.icmisano.edu.it/feed/",
+        ],
         "urls": [
-            "https://www.icmisano.edu.it/",
             "https://www.icmisano.edu.it/albo-pretorio",
             "https://www.icmisano.edu.it/argomento/personale-ata/",
             "https://www.icmisano.edu.it/la-segreteria-comunica/",
@@ -113,13 +222,41 @@ IC_CONFIG = [
     },
 ]
 
+# ---------------------------------------------------------------------------
 # TARGET 5 — Polizia di Stato
-KEYWORDS_POLIZIA = ["Ispettore Tecnico", "Agente Tecnico", "Telematica", "concorso", "bando", "selezione", "reclutamento", "posti"]
-KEYWORDS_POLIZIA_EXCLUDE = ["notizia", "fermata", "frode", "comunicato", "operazione", "blitz", "sequestro", "arresti", "criminalit", "detenuto", "indagine"]
+# ---------------------------------------------------------------------------
+KEYWORDS_POLIZIA = [
+    "Ispettore Tecnico",
+    "Agente Tecnico",
+    "Vice Ispettore",
+    "Allievi Agenti",
+    "Telematica",
+    "concorso pubblico",
+    "concorso interno",
+    "bando di concorso",
+    "Concorso Fiamme",
+    "assunzione",
+]
+KEYWORDS_POLIZIA_EXCLUDE = [
+    "notizia",
+    "fermata",
+    "frode",
+    "comunicato",
+    "operazione",
+    "blitz",
+    "sequestro",
+    "arresti",
+    "criminalit",
+    "detenuto",
+    "indagine",
+    "Bandi di gara",
+    "Concorsi conclusi",
+    "Requisiti per diventare",
+]
 POLIZIA_URLS = [
+    "https://www.poliziadistato.it/articolo/1375d00a4c052d27179714394",  # Concorsi in atto
+    "https://www.poliziadistato.it/archivio/category/1051",              # Archivio Concorsi
     "https://www.poliziadistato.it/articolo/concorsi-pubblici",
-    "https://www.poliziadistato.it/articolo/view/20028",
-    "https://www.poliziadistato.it/concorsi",
 ]
 
 PAGE_TIMEOUT = 35_000
