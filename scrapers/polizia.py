@@ -3,7 +3,14 @@ import re
 import logging
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from core.config import POLIZIA_URLS, KEYWORDS_POLIZIA, KEYWORDS_POLIZIA_EXCLUDE, PAGE_TIMEOUT, ELEMENT_TIMEOUT
+from core.config import (
+    POLIZIA_URLS,
+    KEYWORDS_POLIZIA,
+    KEYWORDS_POLIZIA_EXCLUDE,
+    GEO_RIMINI_TERMS,
+    PAGE_TIMEOUT,
+    ELEMENT_TIMEOUT,
+)
 from core.db import is_alert_sent, mark_alert_sent
 from core.notifier import send_telegram_message
 from core.helpers import (
@@ -61,6 +68,9 @@ async def check_polizia_di_stato(page) -> int:
                 if is_navigation_noise(title, href):
                     continue
                 if excluded_by_keywords(title, KEYWORDS_POLIZIA_EXCLUDE):
+                    continue
+                # Filtra solo bandi che riguardano la Provincia di Rimini / territorio locale
+                if not find_matching_keywords(f"{title} {date_str}", GEO_RIMINI_TERMS):
                     continue
                 matched = find_matching_keywords(title, KEYWORDS_POLIZIA)
                 if not matched:

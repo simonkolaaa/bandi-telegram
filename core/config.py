@@ -65,7 +65,52 @@ GOBETTI_URLS = [
 # ---------------------------------------------------------------------------
 INPA_PROVINCE_LOCALE = ["Rimini"]
 INPA_PROVINCE_CODE   = "RN"
-INPA_COMUNI = ["San Clemente", "Morciano di Romagna", "Misano Adriatico", "Rimini", "Unione Valconca"]
+INPA_COMUNI = [
+    "San Clemente",
+    "Morciano di Romagna",
+    "Misano Adriatico",
+    "Gabicce Mare",
+    "Rimini",
+    "Unione Valconca",
+]
+# Termini geografici ammessi (Provincia di Rimini + Comune di Gabicce Mare)
+# Usati per bloccare i bandi nazionali o di altri comuni fuori zona su InPA e Polizia
+GEO_RIMINI_TERMS = [
+    "Rimini",
+    "Gabicce",
+    "Gabicce Mare",
+    "San Clemente",
+    "Morciano",
+    "Morciano di Romagna",
+    "Misano",
+    "Misano Adriatico",
+    "Riccione",
+    "Cattolica",
+    "Valconca",
+    "Unione Valconca",
+    "Valmarecchia",
+    "Bellaria",
+    "Igea Marina",
+    "Santarcangelo",
+    "Coriano",
+    "San Giovanni in Marignano",
+    "Saludecio",
+    "Mondaino",
+    "Montegridolfo",
+    "Montefiore Conca",
+    "Montescudo",
+    "Montecolombo",
+    "Gemmano",
+    "Verucchio",
+    "Poggio Torriana",
+    "Novafeltria",
+    "Pennabilli",
+    "San Leo",
+    "Sant'Agata Feltria",
+    "Maiolo",
+    "Talamello",
+    "Casteldelci",
+]
 KEYWORDS_INPA_LOCALE_INCLUDE = [
     "Istruttore Informatico",
     "Istruttore Amministrativo",
@@ -130,9 +175,7 @@ COMUNI_CONFIG = [
     {
         "name":  "Comune di San Clemente",
         "emoji": "\U0001f3d8\ufe0f",
-        "feeds": [
-            "https://comune.sanclemente.rn.it/feed/",
-        ],
+        "feeds": [],
         "urls": [
             "https://sanclemente.nuvolapalitalsoft.it/?page_id=753&voceamt=34",
             "https://sanclemente.nuvolapalitalsoft.it/?page_id=35624",
@@ -161,6 +204,17 @@ COMUNI_CONFIG = [
             "https://www.comune.misano-adriatico.rn.it/it-it/amministrazione/bandi-di-concorso",
             "https://www.comune.misano-adriatico.rn.it/it-it/novita/avvisi",
             "https://www.comune.misano-adriatico.rn.it/it-it/novita/notizie",
+        ],
+    },
+    {
+        "name":  "Comune di Gabicce Mare",
+        "emoji": "\u26f5",
+        "feeds": [],
+        "urls": [
+            "https://www.comune.gabicce-mare.pu.it/EG0/EGSCHTST49.HBL?en=e1610&MESSA=PUBBLICA",
+            "https://www.comune.gabicce-mare.pu.it/EG0/EGSCHTST50.HBL?en=e1610&MESSA=PUBBLICA",
+            "https://www.comune.gabicce-mare.pu.it/EG0/EGSCHTST6.HBL?en=e1610&MESSA=PUBBLICA",
+            "https://www.comune.gabicce-mare.pu.it/",
         ],
     },
 ]

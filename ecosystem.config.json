@@ -9,7 +9,6 @@
       "cwd": ".",
       "autorestart": true,
       "watch": false,
-      "max_memory_restart": "400M",
       "restart_delay": 5000,
       "env": {
         "PYTHONUNBUFFERED": "1",
@@ -22,4 +21,3 @@
     }
   ]
 }
-

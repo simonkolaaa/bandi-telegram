@@ -1,36 +1,54 @@
 # setup_startup.ps1
-# Registra un Task Scheduler di Windows per avviare PM2 al login.
-# Deve essere eseguito come Amministratore.
+# Configura l'avvio automatico e il watchdog periodico (ogni 30 minuti + al login)
+# funzionante anche a batteria e dopo Sospensione/Standby.
 
-$pm2Cmd = "$env:APPDATA\npm\pm2.cmd"
+$WorkDir      = "c:\Users\Utente\Desktop\bandi\bandi-telegram"
+$WatchdogPath = "$WorkDir\watchdog.ps1"
+$StartupDir   = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
+$VbsPath      = "$StartupDir\BandiMonitor-Autostart.vbs"
 
-$Action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument "-NonInteractive -WindowStyle Hidden -Command `"& '$pm2Cmd' resurrect`""
+# 1. Crea launcher silenzioso nella cartella Esecuzione Automatica di Windows (Startup)
+$VbsContent = @"
+Set WshShell = CreateObject("WScript.Shell")
+WshShell.Run "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$WatchdogPath""", 0, False
+"@
+Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
+Write-Host "[OK] Launcher registrato in Esecuzione Automatica: $VbsPath"
 
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+# 2. Registra Task Scheduler Utente (AtLogOn + ripetizione ogni 30 minuti, attivo anche a batteria)
+try {
+    $Action = New-ScheduledTaskAction `
+        -Execute "powershell.exe" `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$WatchdogPath`"" `
+        -WorkingDirectory $WorkDir
 
-$Settings = New-ScheduledTaskSettingsSet `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 0) `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1) `
-    -StartWhenAvailable
+    $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $TriggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date).Date `
+        -RepetitionInterval (New-TimeSpan -Minutes 30) `
+        -RepetitionDuration (New-TimeSpan -Days 3650)
 
-$Principal = New-ScheduledTaskPrincipal `
-    -UserId "$env:USERDOMAIN\$env:USERNAME" `
-    -RunLevel Highest `
-    -LogonType Interactive
+    $Settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Hours 0) `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -StartWhenAvailable `
+        -MultipleInstances IgnoreNew
 
-Register-ScheduledTask `
-    -TaskName   "PM2-BandiMonitor" `
-    -Action     $Action `
-    -Trigger    $Trigger `
-    -Settings   $Settings `
-    -Principal  $Principal `
-    -Description "Avvia PM2 e ripristina bandi-monitor al login di Windows" `
-    -Force
+    Register-ScheduledTask `
+        -TaskName    "BandiMonitor-Watchdog" `
+        -Action      $Action `
+        -Trigger     @($TriggerLogon, $TriggerPeriodic) `
+        -Settings    $Settings `
+        -Description "Mantiene sempre attivo Bandi Monitor (controllo ogni 30 min e al login, anche a batteria)" `
+        -Force -ErrorAction Stop | Out-Null
 
-Write-Host ""
-Write-Host "✅ Task 'PM2-BandiMonitor' registrato correttamente."
-Write-Host "   Verificato: " -NoNewline
-Get-ScheduledTask -TaskName "PM2-BandiMonitor" | Select-Object -ExpandProperty State
+    Write-Host "[OK] Task 'BandiMonitor-Watchdog' registrato in Utilità di Pianificazione."
+} catch {
+    Write-Host "[WARN] Registrazione Task Scheduler richiede terminale fuori sandbox: $($_.Exception.Message)"
+}
+
+# 3. Avvia subito il watchdog per far partire immediatamente il bot se non e' attivo
+& $WatchdogPath
+Write-Host "[OK] Watchdog eseguito - Bandi Monitor avviato in background."

@@ -14,6 +14,7 @@ from core.config import (
     INPA_REGION_EMILIA,
     INPA_PROVINCE_CODE,
     INPA_COMUNI,
+    GEO_RIMINI_TERMS,
     PAGE_TIMEOUT,
 )
 from core.db import is_alert_sent, mark_alert_sent
@@ -37,6 +38,18 @@ _API_HEADERS = {
 }
 
 
+def _is_in_provincia_rimini(title: str, ente_str: str, sedi_str: str) -> bool:
+    """
+    Verifica che il bando appartenga effettivamente alla Provincia di Rimini o a Gabicce Mare.
+    L'API di InPA restituisce infatti anche i bandi con sede 'Nazionale' quando si filtra per provincia:
+    questo controllo blocca tutti i bandi nazionali o di altri comuni italiani fuori provincia.
+    """
+    if "rimini" in sedi_str.lower():
+        return True
+    geo_blob = f"{title} {ente_str} {sedi_str}"
+    return bool(find_matching_keywords(geo_blob, GEO_RIMINI_TERMS))
+
+
 def _parse_api_bando(raw: dict, include_kw: list[str], exclude_kw: list[str], prefix: str, default_label: str) -> dict | None:
     """Converte un elemento JSON dell'API InPA in un dict normalizzato se supera i filtri."""
     bando_id   = raw.get("id") or ""
@@ -51,6 +64,11 @@ def _parse_api_bando(raw: dict, include_kw: list[str], exclude_kw: list[str], pr
     sedi_str   = ", ".join(sedi_list) if isinstance(sedi_list, list) else str(sedi_list or "")
 
     if not title:
+        return None
+
+    # Filtro geografico tassativo: solo Provincia di Rimini / Gabicce Mare (niente bandi nazionali)
+    if not _is_in_provincia_rimini(title, ente_str, sedi_str):
+        log.debug(f"[InPA-API/{prefix}] SKIP (fuori provincia RN / Nazionale — sedi={sedi_str}): {title[:70]}")
         return None
 
     search_blob = f"{title} {figura} {ente_str}"
@@ -127,6 +145,8 @@ async def _inpa_playwright_fallback(
                 blob    = f"{title} {content}"
 
                 if not title or excluded_by_keywords(blob, exclude_kw):
+                    continue
+                if not find_matching_keywords(blob, GEO_RIMINI_TERMS):
                     continue
                 matched = find_matching_keywords(blob, include_kw)
                 if not matched:
@@ -228,15 +248,16 @@ async def check_inpa_locale(page) -> int:
 
 async def check_inpa_polizia(page) -> int:
     target = "InPA-Polizia"
-    log.info(f"[{target}] === Avvio scansione nazionale Polizia ===")
+    log.info(f"[{target}] === Avvio scansione Polizia (Provincia di Rimini / Gabicce) ===")
 
     found_map: dict[str, dict] = {}
     api_ok = False
 
-    # Raggruppiamo le query radice per coprire tutte le keyword in pochi secondi via API
+    # Raggruppiamo le query radice limitandole SEMPRE alla provincia di Rimini + Comuni monitorati
     search_roots = [
         "Polizia di Stato",
         "Polizia Locale",
+        "Polizia Municipale",
         "Vigile",
         "Ispettore Tecnico",
         "Agente Tecnico",
@@ -248,21 +269,36 @@ async def check_inpa_polizia(page) -> int:
         for root_kw in search_roots:
             raw_list = await _inpa_api_query({
                 "text": root_kw,
+                "regioneId": INPA_REGION_EMILIA,
+                "provinciaCodice": INPA_PROVINCE_CODE,
                 "status": ["OPEN"],
                 "searchOnDataPubblicazione": True,
             }, max_pages=1, size=25)
             api_ok = True
             for r in raw_list:
-                parsed = _parse_api_bando(r, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Nazionale")
+                parsed = _parse_api_bando(r, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Provincia di Rimini")
                 if parsed:
                     found_map[parsed["identifier"]] = parsed
+
+        # Ricerca specifica per il Comune di Gabicce Mare (provincia PU ma contiguo a Cattolica/Valconca)
+        raw_gabicce = await _inpa_api_query({
+            "text": None,
+            "status": ["OPEN"],
+            "enteRiferimentoName": "Gabicce Mare",
+            "searchOnDataPubblicazione": True,
+        }, max_pages=1, size=20)
+        for r in raw_gabicce:
+            parsed = _parse_api_bando(r, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Comune di Gabicce Mare")
+            if parsed:
+                found_map[parsed["identifier"]] = parsed
+
     except Exception as exc:
         log.warning(f"[{target}] Errore API search-better ({exc}) — uso fallback Playwright.")
 
     if not api_ok:
         pw_items = await _inpa_playwright_fallback(
             page, KEYWORDS_INPA_POLIZIA_INCLUDE, KEYWORDS_INPA_POLIZIA_INCLUDE,
-            KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Nazionale", provincia=False,
+            KEYWORDS_INPA_EXCLUDE, "inpa-polizia", "Provincia di Rimini", provincia=True,
         )
         for item in pw_items:
             found_map[item["identifier"]] = item
@@ -270,7 +306,7 @@ async def check_inpa_polizia(page) -> int:
     sent = 0
     for item in found_map.values():
         msg = format_telegram_alert(
-            header="InPA — Concorso Polizia / Sicurezza (Nazionale)",
+            header="InPA — Concorso Polizia / Sicurezza (Provincia di Rimini)",
             emoji="👮",
             title=item["title"],
             href=item["href"],
@@ -279,7 +315,7 @@ async def check_inpa_polizia(page) -> int:
             ente=item.get("ente", ""),
             scadenza=item.get("scadenza", ""),
             preview=item.get("preview", ""),
-            hashtags="#bandi #inpa #polizia #concorsi #PS",
+            hashtags="#bandi #inpa #polizia #concorsi #rimini",
         )
         await send_telegram_message(msg)
         mark_alert_sent(item["identifier"])
