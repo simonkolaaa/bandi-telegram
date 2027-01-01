@@ -5,7 +5,11 @@ from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 import httpx
 
-from core.config import MAX_ITEM_AGE_DAYS
+from core.config import (
+    MAX_ITEM_AGE_DAYS,
+    PA_NOISE_EXCLUSIONS,
+    RECRUITMENT_INTENT_KEYWORDS,
+)
 
 # Apostrofi e virgolette tipografiche ricondotti ad ASCII (da school-feed-monitor/sfm/utils.py)
 _APOSTROPHES = {
@@ -24,6 +28,8 @@ _NAV_BLACKLIST = {
     "personale ata", "personale scolastico", "offerta formativa", "le scuole",
     "passweb", "sportello", "archivio", "notizie", "avvisi", "circolari",
 }
+
+_PATTERN_CACHE: dict[str, re.Pattern] = {}
 
 
 def normalize_text(text: str) -> str:
@@ -69,7 +75,6 @@ def is_navigation_noise(title: str, href: str = "") -> bool:
         h_low = href.lower().strip()
         if h_low.startswith(("javascript:", "mailto:", "tel:", "#")):
             return True
-        # Scarta link che puntano ad ancore interne del layout (#main-container, #footer, ecc.)
         if "#" in h_low:
             frag = h_low.split("#", 1)[1]
             if frag in ("", "content", "main-container", "main-nav", "footer", "footer-widget", "header", "menuconcorsi"):
@@ -80,9 +85,13 @@ def is_navigation_noise(title: str, href: str = "") -> bool:
 
 
 def keyword_pattern(keyword: str) -> re.Pattern:
-    """Regex per il matching a parola intera (anche con simboli, es. B-16), da school-feed-monitor."""
-    kw = re.escape(normalize_text(keyword).lower())
-    return re.compile(r"(?<!\w)" + kw + r"(?!\w)", re.IGNORECASE)
+    """Regex per il matching a parola intera (anche con simboli, es. B-16), con cache."""
+    key = normalize_text(keyword).lower()
+    pat = _PATTERN_CACHE.get(key)
+    if pat is None:
+        pat = re.compile(r"(?<!\w)" + re.escape(key) + r"(?!\w)", re.IGNORECASE)
+        _PATTERN_CACHE[key] = pat
+    return pat
 
 
 def find_matching_keywords(text: str, keywords: list[str]) -> list[str]:
@@ -107,6 +116,56 @@ def matches_keywords(text: str, keywords: list[str]) -> bool:
 def excluded_by_keywords(text: str, excludes: list[str]) -> bool:
     """True se il testo contiene almeno una keyword di esclusione (come parola intera)."""
     return bool(find_matching_keywords(text, excludes))
+
+
+def is_pa_noise(text: str) -> bool:
+    """True se il testo contiene una frase tipica di rumore PA (sportelli, tributi, determine di spesa, gare)."""
+    return bool(find_matching_keywords(text, PA_NOISE_EXCLUSIONS))
+
+
+def has_recruitment_intent(text: str) -> bool:
+    """Cancello A: True se il testo esprime un reale intento di reclutamento/concorso/interpello."""
+    return bool(find_matching_keywords(text, RECRUITMENT_INTENT_KEYWORDS))
+
+
+def passes_recruitment_gates(
+    title: str,
+    content: str,
+    role_keywords: list[str],
+    exclude_keywords: list[str] | None = None,
+    *,
+    native_recruitment: bool = False,
+    allow_interpello_only: bool = False,
+) -> list[str]:
+    """
+    Applica la pipeline di filtraggio ad alta precisione:
+      1. Blacklist frasale PA (`PA_NOISE_EXCLUSIONS`) + esclusioni specifiche del target.
+      2. Cancello A (`RECRUITMENT_INTENT_KEYWORDS`) obbligatorio sui target non-InPA.
+      3. Cancello B (`role_keywords` di ruolo/target, oppure `interpello` su scuole/USP).
+    Restituisce la lista delle keyword matchate (vuota se l'elemento va scartato).
+    """
+    blob = f"{title} {content}".strip()
+    if not blob:
+        return []
+
+    if is_pa_noise(blob):
+        return []
+    if exclude_keywords and excluded_by_keywords(blob, exclude_keywords):
+        return []
+
+    if not native_recruitment and not has_recruitment_intent(blob):
+        return []
+
+    matched = find_matching_keywords(blob, role_keywords)
+    if matched:
+        return matched
+
+    if allow_interpello_only:
+        interp = find_matching_keywords(blob, ["Interpello", "Interpelli"])
+        if interp:
+            return interp
+
+    return []
 
 
 _MESI_IT = {
@@ -174,17 +233,22 @@ def parse_date_from_text(text: str) -> datetime | None:
     return None
 
 
-def is_recent(date_str: str, title: str = "", max_days: int = MAX_ITEM_AGE_DAYS) -> bool:
+def is_recent(
+    date_str: str,
+    title: str = "",
+    max_days: int = MAX_ITEM_AGE_DAYS,
+    now: datetime | None = None,
+) -> bool:
     """Verifica se la data di pubblicazione è entro gli ultimi `max_days` giorni."""
+    ref = now or datetime.now()
     dt = parse_date_from_text(date_str)
     if dt is None and title:
-        # Cerca nel titolo solo se non è una data futura (scadenza)
         cand = parse_date_from_text(title)
-        if cand and cand <= datetime.now() + timedelta(days=1):
+        if cand and cand <= ref + timedelta(days=1):
             dt = cand
     if dt is None:
         return True
-    cutoff = datetime.now() - timedelta(days=max_days)
+    cutoff = ref - timedelta(days=max_days)
     return dt >= cutoff
 
 
@@ -196,20 +260,8 @@ def format_date_it(date_str: str) -> str:
     return ""
 
 
-async def fetch_rss_items(feed_url: str, timeout: int = 15) -> list[dict]:
-    """
-    Scarica e analizza un feed RSS/Atom via httpx (ispirato a school-feed-monitor).
-    Restituisce una lista di dict: {'title', 'href', 'dateStr', 'content'}.
-    """
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "application/rss+xml, application/xml, text/xml, */*",
-    }
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=False) as client:
-        resp = await client.get(feed_url, headers=headers)
-        resp.raise_for_status()
-        xml_bytes = resp.content
-
+def parse_rss_xml(xml_bytes: bytes) -> list[dict]:
+    """Analizza bytes XML di un feed RSS 2.0 o Atom."""
     root = ET.fromstring(xml_bytes)
     items = []
 
@@ -219,7 +271,6 @@ async def fetch_rss_items(feed_url: str, timeout: int = 15) -> list[dict]:
         link = (item.findtext("link") or "").strip()
         pub_date = (item.findtext("pubDate") or "").strip()
         desc = item.findtext("description") or ""
-        # Controlla anche content:encoded
         for child in item:
             if child.tag.endswith("encoded") and child.text:
                 desc = child.text
@@ -259,6 +310,30 @@ async def fetch_rss_items(feed_url: str, timeout: int = 15) -> list[dict]:
     return items
 
 
+async def fetch_rss_items(
+    feed_url: str,
+    timeout: int = 15,
+    client: httpx.AsyncClient | None = None,
+) -> list[dict]:
+    """
+    Scarica e analizza un feed RSS/Atom via httpx.
+    Restituisce una lista di dict: {'title', 'href', 'dateStr', 'content'}.
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    }
+    if client is not None:
+        resp = await client.get(feed_url, headers=headers)
+        resp.raise_for_status()
+        return parse_rss_xml(resp.content)
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=False) as own_client:
+        resp = await own_client.get(feed_url, headers=headers)
+        resp.raise_for_status()
+        return parse_rss_xml(resp.content)
+
+
 def format_telegram_alert(
     header: str,
     emoji: str,
@@ -270,13 +345,18 @@ def format_telegram_alert(
     scadenza: str = "",
     preview: str = "",
     hashtags: str = "",
+    ai_badge: str = "",
 ) -> str:
     """Costruisce un messaggio HTML pulito, sicuro e uniforme per Telegram."""
     safe_header = escape_html(header)
     safe_title  = escape_html(normalize_text(title))
     safe_href   = escape_html(href)
 
-    lines = [f"{emoji} <b>{safe_header}</b>", ""]
+    lines: list[str] = []
+    if ai_badge:
+        lines.append(f"<b>{escape_html(ai_badge)}</b>")
+    lines.append(f"{emoji} <b>{safe_header}</b>")
+    lines.append("")
     lines.append(f"📌 <b>{safe_title}</b>")
 
     if ente:

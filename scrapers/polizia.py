@@ -1,112 +1,97 @@
-import asyncio
-import re
 import logging
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+import re
+import httpx
 
 from core.config import (
-    POLIZIA_URLS,
+    GEO_RIMINI_TERMS,
     KEYWORDS_POLIZIA,
     KEYWORDS_POLIZIA_EXCLUDE,
-    GEO_RIMINI_TERMS,
-    PAGE_TIMEOUT,
-    ELEMENT_TIMEOUT,
+    POLIZIA_URLS,
 )
-from core.db import is_alert_sent, mark_alert_sent
-from core.notifier import send_telegram_message
 from core.helpers import (
-    excluded_by_keywords,
     find_matching_keywords,
-    format_telegram_alert,
     is_navigation_noise,
     is_recent,
+    passes_recruitment_gates,
 )
-from core.js_snippets import JS_COLLECT_LINKS, JS_COLLECT_CARDS
+from core.html_parser import fetch_many_html
+from core.state import StateManager
 
 log = logging.getLogger("bandi-monitor.polizia")
 
 
-async def check_polizia_di_stato(page) -> int:
+async def check_polizia_di_stato(client: httpx.AsyncClient, state: StateManager) -> dict:
     target = "Polizia di Stato"
-    sent = 0
+    raw_count = 0
+    filtered_count = 0
+    candidates: list[dict] = []
+    seen_in_cycle: set[str] = set()
 
-    for url in POLIZIA_URLS:
-        try:
-            log.info(f"[{target}] → {url}")
-            await page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
-            await page.wait_for_timeout(2000)
+    html_results, errors = await fetch_many_html(
+        client,
+        POLIZIA_URLS,
+        include_cards=True,
+        target_label=target,
+    )
+    sources_ok = len(html_results)
 
-            try:
-                await page.wait_for_selector(
-                    "article, .concorso, .bando, [class*='card'], [class*='result'], [class*='item'], li, h2, h3",
-                    timeout=ELEMENT_TIMEOUT,
-                )
-            except PlaywrightTimeoutError:
-                log.warning(f"[{target}] Nessun elemento dinamico su {url} — provo comunque.")
+    for url, items in html_results:
+        raw_count += len(items)
+        for item in items:
+            title    = (item.get("text") or "").strip()
+            href     = (item.get("href") or "").strip()
+            date_str = (item.get("dateStr") or "").strip()
 
-            links_data = await page.evaluate(JS_COLLECT_LINKS)
-            cards_data = await page.evaluate(JS_COLLECT_CARDS)
+            if is_navigation_noise(title, href):
+                continue
 
-            seen_keys = set()
-            all_items = []
-            for item in links_data + cards_data:
-                h = (item.get("href") or "").strip()
-                t = re.sub(r"\s+", " ", (item.get("text") or "").strip().lower())[:100]
-                if (h and h in seen_keys) or (t and t in seen_keys):
-                    continue
-                if h:
-                    seen_keys.add(h)
-                if t:
-                    seen_keys.add(t)
-                all_items.append(item)
+            # Filtra solo bandi che riguardano la Provincia di Rimini / Gabicce
+            if not find_matching_keywords(f"{title} {date_str}", GEO_RIMINI_TERMS):
+                continue
 
-            found_any = False
-            for item in all_items:
-                title    = (item.get("text") or "").strip()
-                href     = (item.get("href") or "").strip()
-                date_str = (item.get("dateStr") or "").strip()
+            matched = passes_recruitment_gates(
+                title,
+                "",
+                KEYWORDS_POLIZIA,
+                exclude_keywords=KEYWORDS_POLIZIA_EXCLUDE,
+                native_recruitment=False,
+            )
+            if not matched:
+                continue
 
-                if is_navigation_noise(title, href):
-                    continue
-                if excluded_by_keywords(title, KEYWORDS_POLIZIA_EXCLUDE):
-                    continue
-                # Filtra solo bandi che riguardano la Provincia di Rimini / territorio locale
-                if not find_matching_keywords(f"{title} {date_str}", GEO_RIMINI_TERMS):
-                    continue
-                matched = find_matching_keywords(title, KEYWORDS_POLIZIA)
-                if not matched:
-                    continue
-                if not is_recent(date_str, title):
-                    continue
+            if not is_recent(date_str, title):
+                continue
 
-                slug = re.sub(r"\s+", " ", title.lower()[:120])
-                identifier = f"polizia::{href or slug}"
-                if is_alert_sent(identifier):
-                    continue
+            slug = re.sub(r"\s+", " ", title.lower()[:120])
+            identifier = f"polizia::{href or slug}"
+            if identifier in seen_in_cycle:
+                continue
+            seen_in_cycle.add(identifier)
+            filtered_count += 1
 
-                found_any = True
-                display_url = href if href else url
-                msg = format_telegram_alert(
-                    header="Polizia di Stato — Nuovo Concorso/Bando",
-                    emoji="👮‍♂️",
-                    title=title,
-                    href=display_url,
-                    matched_kw=matched,
-                    date_str=date_str,
-                    hashtags="#bandi #poliziadistato #concorsi #PS",
-                )
-                await send_telegram_message(msg)
-                mark_alert_sent(identifier)
-                sent += 1
-                log.info(f"[{target}] ✅ Notificato: {title[:80]}")
+            if state.is_alert_sent(identifier):
+                continue
 
-            if not found_any:
-                log.info(f"[{target}] Nessun bando nuovo rilevante su {url}.")
+            display_url = href if href else url
+            candidates.append({
+                "identifier": identifier,
+                "target": "Polizia di Stato (RN)",
+                "header": "Polizia di Stato — Nuovo Concorso/Bando",
+                "emoji": "👮‍♂️",
+                "title": title,
+                "href": display_url,
+                "matched_kw": matched,
+                "dateStr": date_str,
+                "ente": "Polizia di Stato",
+                "scadenza": "",
+                "preview": "",
+                "hashtags": "#bandi #poliziadistato #concorsi #PS #rimini",
+            })
 
-        except PlaywrightTimeoutError:
-            log.warning(f"[{target}] ⏱ Timeout su {url} — continuo con URL successivo.")
-        except Exception as exc:
-            log.error(f"[{target}] ❌ Errore su {url}: {exc} — continuo.")
-
-        await asyncio.sleep(1.5)
-
-    return sent
+    return {
+        "raw": raw_count,
+        "filtered": filtered_count,
+        "candidates": candidates,
+        "errors": errors,
+        "ok": sources_ok > 0,
+    }

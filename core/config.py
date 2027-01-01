@@ -5,17 +5,110 @@ load_dotenv()
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
-CHECK_INTERVAL_SECONDS = 43200  # 12 ore
+GEMINI_API_KEY     = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL       = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+AI_MIN_SCORE       = 6
+
+CHECK_INTERVAL_SECONDS = 43200  # 12 ore (usato solo in modalità daemon locale opzionale)
 MAX_ITEM_AGE_DAYS = 15
-SEND_CYCLE_REPORT = True  # Invia riepilogo feed su Telegram ogni 12 ore
+SEND_CYCLE_REPORT = False       # In --once normale niente spam con 0 nuovi; usare --send-summary per forzarlo
+EXCLUDE_SERVIZIO_CIVILE = True  # Configurabile: esclude bandi di Servizio Civile
+
+# Timeout HTTP e concorrenza (puro httpx, senza browser)
+HTTP_TIMEOUT = 20.0
+HTTP_MAX_CONCURRENCY = 6
+HTTP_RETRIES = 2
 
 # ---------------------------------------------------------------------------
-# TARGET 0 — USP Rimini (RSS + HTML)
+# FILTRI ANTI-RUMORE PA E DOPPIO CANCELLO RECLUTAMENTO
+# ---------------------------------------------------------------------------
+# Cancello A: intento esplicito di reclutamento (richiesto sui target non-InPA)
+RECRUITMENT_INTENT_KEYWORDS = [
+    "concorso",
+    "concorsi",
+    "selezione pubblica",
+    "avviso di selezione",
+    "bando di concorso",
+    "interpello",
+    "interpelli",
+    "assunzione",
+    "assunzioni",
+    "reclutamento",
+    "graduatoria",
+    "graduatorie",
+    "supplenza",
+    "supplenze",
+    "messa a disposizione",
+    "mobilità volontaria",
+    "ricerca di personale",
+    "diario prove",
+    "prova selettiva",
+    "classe di concorso",
+    "b016",
+    "b-16",
+    "ata",
+    "itp",
+    "posti a tempo",
+]
+
+# Blacklist frasale anti-rumore PA (evita parole singole ambigue come 'orari' o 'bilancio')
+PA_NOISE_EXCLUSIONS = [
+    # Sportelli / orari / viabilità
+    "modifica orari",
+    "variazione orari",
+    "variazione orario",
+    "orari sportello",
+    "orario sportello",
+    "orari di apertura",
+    "chiusura sportello",
+    "chiusura uffici",
+    "apertura al pubblico",
+    "divieto di sosta",
+    "lavori stradali",
+    "senso unico",
+    "chiusura strada",
+    # Contabilità / tributi / acquisti PA
+    "saldo anno",
+    "saldo imu",
+    "saldo tari",
+    "acconto imu",
+    "acconto tari",
+    "variazione di bilancio",
+    "bilancio di previsione",
+    "rendiconto di gestione",
+    "determina di liquidazione",
+    "liquidazione fattura",
+    "liquidazione spese",
+    "impegno di spesa",
+    "affidamento diretto",
+    "determina a contrarre",
+    "fornitura di",
+    "acquisto di",
+    "servizio di manutenzione",
+    "incarico professionale",
+    # Bandi non lavorativi
+    "bando di gara",
+    "gara d'appalto",
+    "contributi economici",
+    "buoni spesa",
+    "borse di studio",
+    "asilo nido",
+    "mensa scolastica",
+    "trasporto scolastico",
+    "centri estivi",
+    "alloggi erp",
+]
+if EXCLUDE_SERVIZIO_CIVILE:
+    PA_NOISE_EXCLUSIONS.append("servizio civile")
+
+# ---------------------------------------------------------------------------
+# TARGET 0 — USP Rimini / USR Emilia-Romagna (RSS + HTML)
 # ---------------------------------------------------------------------------
 KEYWORDS_USP = [
     "Interpello",
     "B-16",
     "B16",
+    "B016",
     "Informatica",
     "ADSS",
     "Sostegno superiore",
@@ -31,8 +124,7 @@ USP_URLS = [
     "https://rn.istruzioneer.gov.it/",
     "https://rn.istruzioneer.gov.it/?s=interpello",
     "https://rn.istruzioneer.gov.it/?s=B-16",
-    "https://www.istruzioneer.gov.it/albo-pretorio",
-    "https://www.istruzioneer.gov.it/amministrazione-trasparente/bandi-di-concorso",
+    "https://www.istruzioneer.gov.it/tutte-le-notizie/",
     "https://www.istruzioneer.gov.it/?s=interpello+rimini",
     "https://www.istruzioneer.gov.it/?s=B-16+rimini",
     "https://www.istruzioneer.gov.it/?s=assistente+tecnico+rimini",
@@ -44,6 +136,7 @@ USP_URLS = [
 KEYWORDS_GOBETTI = [
     "B-16",
     "B16",
+    "B016",
     "Informatica",
     "ADSS",
     "Sostegno",
@@ -55,13 +148,13 @@ GOBETTI_FEEDS = [
 ]
 GOBETTI_URLS = [
     "https://www.isissgobetti.edu.it/argomento/concorsi/",
-    "https://www.isissgobetti.edu.it/albo-pretorio",
+    "https://www.isissgobetti.edu.it/novita/le-notizie/",
     "https://www.isissgobetti.edu.it/tipologia-servizio/personale-scolastico/",
     "https://www.isissgobetti.edu.it/amministrazione-trasparente/bandi-di-concorso",
 ]
 
 # ---------------------------------------------------------------------------
-# TARGET 2 — Portale InPA (REST API search-better + Fallback Playwright)
+# TARGET 2 — Portale InPA (REST API search-better pura via httpx)
 # ---------------------------------------------------------------------------
 INPA_PROVINCE_LOCALE = ["Rimini"]
 INPA_PROVINCE_CODE   = "RN"
@@ -166,11 +259,13 @@ KEYWORDS_COMUNI = [
 KEYWORDS_COMUNI_EXCLUDE = [
     "Funzionario",
     "Dirigente",
-    "Servizio Civile",
     "Voucher",
     "Centri Estivi",
     "Bando di gara",
 ]
+if EXCLUDE_SERVIZIO_CIVILE:
+    KEYWORDS_COMUNI_EXCLUDE.append("Servizio Civile")
+
 COMUNI_CONFIG = [
     {
         "name":  "Comune di San Clemente",
@@ -203,7 +298,6 @@ COMUNI_CONFIG = [
         "urls": [
             "https://www.comune.misano-adriatico.rn.it/it-it/amministrazione/bandi-di-concorso",
             "https://www.comune.misano-adriatico.rn.it/it-it/novita/avvisi",
-            "https://www.comune.misano-adriatico.rn.it/it-it/novita/notizie",
         ],
     },
     {
@@ -225,6 +319,7 @@ COMUNI_CONFIG = [
 KEYWORDS_IC = [
     "B-16",
     "B16",
+    "B016",
     "Informatica",
     "Assistente Tecnico",
     "AT",
@@ -268,7 +363,7 @@ IC_CONFIG = [
             "https://www.icmisano.edu.it/feed/",
         ],
         "urls": [
-            "https://www.icmisano.edu.it/albo-pretorio",
+            "https://www.icmisano.edu.it/novita/le-notizie/",
             "https://www.icmisano.edu.it/argomento/personale-ata/",
             "https://www.icmisano.edu.it/la-segreteria-comunica/",
             "https://www.icmisano.edu.it/amministrazione-trasparente/bandi-di-concorso",
@@ -277,7 +372,7 @@ IC_CONFIG = [
 ]
 
 # ---------------------------------------------------------------------------
-# TARGET 5 — Polizia di Stato
+# TARGET 5 — Polizia di Stato (HTML filtrato su Provincia di Rimini)
 # ---------------------------------------------------------------------------
 KEYWORDS_POLIZIA = [
     "Ispettore Tecnico",
@@ -312,6 +407,3 @@ POLIZIA_URLS = [
     "https://www.poliziadistato.it/archivio/category/1051",              # Archivio Concorsi
     "https://www.poliziadistato.it/articolo/concorsi-pubblici",
 ]
-
-PAGE_TIMEOUT = 35_000
-ELEMENT_TIMEOUT = 15_000

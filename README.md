@@ -1,125 +1,111 @@
-# 📡 Bandi Monitor v2.0
+# 📡 Bandi Monitor
 
-Script Python per il monitoraggio automatico di bandi, interpelli e concorsi pubblici — Anno Scolastico 2026/2027.  
-Usa **Playwright** per pagine dinamiche, **Telegram** per le notifiche, **PM2** per girare h24.
-
----
-
-## 🎯 Target monitorati
-
-| # | Target | Sito | Parole chiave incluse | Esclusioni |
-|---|--------|------|-----------------------|------------|
-| 0 | **USP Rimini** | istruzioneer.gov.it | Interpello, B-16, Informatica, ADSS, Sostegno superiore, Assistente Tecnico | — |
-| 1 | **ISISS Gobetti De Gasperi** | isissgobetti.edu.it | B-16, Informatica, ADSS, Sostegno, Assistente Tecnico | — |
-| 2 | **InPA** (Valconca/Rimini) | inpa.gov.it | Istruttore Informatico, Istruttore Amministrativo, Polizia Locale, Vigile, Informatico | Funzionario, Categoria D, Direttore, Dirigente |
-| 3 | **Comune San Clemente** | comune.sanclemente.rn.it | Polizia Locale, Istruttore, Amministrativo, Informatico, Ufficio | — |
-| 3 | **Comune Morciano di Romagna** | comune.morciano-di-romagna.rn.it | idem | — |
-| 3 | **Comune Misano Adriatico** | comune.misanoadriatico.rn.it | idem | — |
+Sistema leggero in Python (**100% `httpx` + `BeautifulSoup`**, senza browser headless) per il monitoraggio automatico di bandi di concorso, selezioni pubbliche e interpelli scolastici nella **Provincia di Rimini e Comune di Gabicce Mare**, progettato per girare H24 a PC spento su **GitHub Actions**.
 
 ---
 
-## ⚙️ Setup iniziale
+## 🎯 Target monitorati (7 target)
 
-### 1. Installa le dipendenze Python
+| # | Target | Fonte | Metodo |
+|---|---|---|---|
+| 0 | **USP Rimini / USR ER** | `rn.istruzioneer.gov.it`, `istruzioneer.gov.it` | RSS + HTML concorrente (`httpx` + `bs4`) |
+| 1 | **ISISS Gobetti De Gasperi** | `isissgobetti.edu.it` | RSS + HTML concorrente (`httpx` + `bs4`) |
+| 2a | **InPA Locale (RN / Valconca / Gabicce)** | `portale.inpa.gov.it` | REST API ufficiale `search-better` (`httpx`) |
+| 2b | **InPA Polizia (Provincia di Rimini / Gabicce)** | `portale.inpa.gov.it` | REST API ufficiale `search-better` (`httpx`) |
+| 3 | **Comuni (San Clemente, Morciano, Misano, Gabicce Mare)** | Siti comunali + Albi Pretori NuvolaPA | RSS + HTML concorrente (`httpx` + `bs4`) |
+| 4 | **Istituti Comprensivi (IC Valle del Conca, IC Misano)** | `icvalledelconca.edu.it`, `icmisano.edu.it` | RSS + HTML concorrente (`httpx` + `bs4`) |
+| 5 | **Polizia di Stato (Provincia di Rimini)** | `poliziadistato.it` | HTML concorrente (`httpx` + `bs4`) |
+
+---
+
+## 🛡️ Filtraggio ad alta precisione
+
+1. **Doppio cancello obbligatorio** (`core/config.py`, `core/helpers.py`):
+   - **Cancello A (`RECRUITMENT_INTENT_KEYWORDS`)**: sui target non nativi di reclutamento (`usp`, `schools`, `municipalities`, `polizia`), un avviso passa solo se esprime un reale intento di reclutamento (`concorso`, `selezione pubblica`, `interpello`, `graduatoria`, `supplenza`, `b016`, `ata`, ecc.). Su `InPA` il cancello A è implicito.
+   - **Cancello B (`KEYWORDS`)**: matching regex a parola intera sulle keyword di profilo/ruolo.
+2. **Blacklist frasale anti-rumore PA (`PA_NOISE_EXCLUSIONS`)**: blocca automaticamente avvisi di orari sportello/viabilità, saldi IMU/TARI, bilanci, determine di liquidazione/affidamento diretto, forniture e gare d'appalto senza penalizzare avvisi reali come *"Calendario e orari prove scritte Concorso..."*.
+3. **Filtro geografico e temporale**: solo enti della **Provincia di Rimini + Gabicce Mare** (`GEO_RIMINI_TERMS`) e avvisi pubblicati negli ultimi **15 giorni** (`MAX_ITEM_AGE_DAYS`).
+4. **Giudice AI opzionale (`core/ai_judge.py`)**: se imposti `GEMINI_API_KEY` (default `gemini-2.5-flash`), i nuovi bandi vengono valutati in batch via REST API (modalità **fail-open**): solo i bandi reali accessibili con diploma (`score >= 6`) vengono promossi con intestazione `🤖 AI {score}/10 — {summary}`.
+
+---
+
+## ⚡ Esecuzione locale e CLI
 
 ```bash
 pip install -r requirements.txt
-playwright install chromium
-# Solo su server Linux:
-playwright install-deps
 ```
 
-### 2. Configura i token Telegram
-
-```bash
-copy .env.example .env
-```
-
-Modifica `.env` con i tuoi dati reali:
-
+Configura `.env` (non committato):
 ```env
 TELEGRAM_BOT_TOKEN=123456789:AAxxxxxxxxxxxxxxxxxxxxxxxx
 TELEGRAM_CHAT_ID=987654321
+# Opzionale — attiva il giudice AI Gemini (fail-open):
+# GEMINI_API_KEY=AIza...
+# GEMINI_MODEL=gemini-2.5-flash
 ```
 
-> Come ottenere i token:
-> - **BOT_TOKEN** → parla con [@BotFather](https://t.me/BotFather) su Telegram
-> - **CHAT_ID** → parla con [@userinfobot](https://t.me/userinfobot)
-
-### 3. Crea la cartella log per PM2
-
+Comandi disponibili:
 ```bash
-mkdir logs
+# Ciclo singolo (modalità GitHub Actions: notifica solo nuovi bandi, nessun riepilogo a 0)
+python main.py --once
+
+# Sola lettura: zero invii Telegram, zero scritture su data/, stampa tabella tempi/match
+python main.py --once --dry-run
+
+# Forza l'invio del riepilogo su Telegram anche con 0 nuovi bandi
+python main.py --once --send-summary
+
+# Debug di un singolo target (usp, gobetti, inpa, inpa-locale, inpa-polizia, comuni, ic, polizia)
+python main.py --once --dry-run --target=inpa
+
+# Test automatici (zero chiamate di rete)
+python -m unittest discover -s tests -v
 ```
-
-### 4. Test manuale (verifica tutto funzioni)
-
-```bash
-python monitor.py
-```
-
-Al primo avvio riceverai su Telegram il messaggio **"🚀 Bandi Monitor v2.0 avviato!"**.
 
 ---
 
-## 🚀 Deployment con PM2 (background h24)
+## ☁️ Esecuzione H24 su GitHub Actions (`bot-state`)
 
-```bash
-# Avvia il processo in background
-pm2 start ecosystem.config.json
+Il workflow [`.github/workflows/bandi-monitor.yml`](.github/workflows/bandi-monitor.yml) gira automaticamente **3 volte al giorno** (`07:00`, `13:00`, `19:00` UTC → ~08:00, 14:00, 20:00 ora italiana) e supporta l'avvio manuale (`workflow_dispatch`) con opzioni `dry_run`, `send_summary` e `target`.
 
-# Salva la configurazione (sopravvive ai reboot)
-pm2 save
+### Secrets da configurare su GitHub
+In **Settings → Secrets and variables → Actions**:
+- `TELEGRAM_BOT_TOKEN` *(obbligatorio)*
+- `TELEGRAM_CHAT_ID` *(obbligatorio)*
+- `GEMINI_API_KEY` *(opzionale, attiva il giudice AI)*
 
-# Abilita avvio automatico all'accensione del sistema
-pm2 startup
-```
-
-### Comandi PM2 utili
-
-```bash
-pm2 status                  # Stato di tutti i processi
-pm2 logs bandi-monitor      # Log in tempo reale (Ctrl+C per uscire)
-pm2 logs bandi-monitor --lines 50   # Ultime 50 righe di log
-pm2 restart bandi-monitor   # Riavvia lo script
-pm2 stop bandi-monitor      # Ferma il processo
-pm2 delete bandi-monitor    # Rimuove dal registro PM2
-```
+### Persistenza stato senza sporcare `main`
+Lo stato (`data/sent_alerts.json` e `data/health.json`) viene salvato esclusivamente su un **branch orfano dedicato `bot-state`**:
+- Zero commit automatici su `main`.
+- **Alert tecnico**: notifica Telegram solo dopo **3 fallimenti consecutivi** su uno stesso target (con cooldown di 24 ore).
+- **Heartbeat settimanale**: una conferma automatica il **lunedì** (`7/7 target attivi`) se sono trascorsi almeno 7 giorni dal precedente heartbeat.
 
 ---
 
 ## 📁 Struttura del progetto
 
-```
+```text
 bandi-telegram/
-├── monitor.py              ← Script principale (v2.0)
-├── requirements.txt        ← Dipendenze Python
-├── ecosystem.config.json   ← Configurazione PM2
-├── .env                    ← Token Telegram (NON committare!)
-├── .env.example            ← Template .env
-├── .gitignore              ← Esclude file sensibili
-├── sent_alerts.json        ← Archivio anti-duplicati (auto-generato)
-├── monitor.log             ← Log dello script (auto-generato)
-└── logs/
-    ├── pm2_out.log         ← Stdout PM2
-    └── pm2_err.log         ← Stderr PM2
+├── .github/workflows/
+│   └── bandi-monitor.yml   ← Workflow GitHub Actions (3x/giorno + branch bot-state)
+├── core/
+│   ├── config.py           ← Target, URL, keyword, esclusioni PA e filtro geo
+│   ├── helpers.py          ← Doppio cancello, parser RSS/date, formattazione Telegram
+│   ├── html_parser.py      ← Motore concorrente httpx + BeautifulSoup (NuvolaPA/WP/PA)
+│   ├── ai_judge.py         ← Giudice AI opzionale Gemini REST (fail-open)
+│   ├── state.py            ← Persistenza atomica JSON (sent_alerts.json + health.json)
+│   └── notifier.py         ← Client Telegram con retry/429, alert tecnici e heartbeat
+├── scrapers/
+│   ├── usp.py              ← USP Rimini / USR Emilia-Romagna
+│   ├── schools.py          ← ISISS Gobetti + IC Valle del Conca & IC Misano
+│   ├── inpa.py             ← API REST InPA Locale e Polizia (RN + Gabicce Mare)
+│   ├── municipalities.py   ← San Clemente, Morciano, Misano, Gabicce Mare
+│   └── polizia.py          ← Polizia di Stato (filtrato su Provincia di Rimini)
+├── data/                   ← Stato persistito su branch bot-state
+│   ├── sent_alerts.json
+│   └── health.json
+├── tests/
+│   └── test_bandi.py       ← Suite unittest offline (parsing, filtri, stato, regressioni)
+├── main.py                 ← Entry point CLI (--once, --dry-run, --send-summary, --target)
+└── requirements.txt        ← httpx, beautifulsoup4, python-dotenv
 ```
-
----
-
-## 🔄 Logica di funzionamento
-
-| Aspetto | Dettaglio |
-|---------|-----------|
-| **Frequenza** | 2 cicli/giorno (ogni 12 ore = 43200 s) |
-| **Anti-duplicati** | `sent_alerts.json` — identificatore univoco per ogni bando |
-| **Resilienza** | Timeout Playwright per sito, `try/except` su ogni URL — il crash di un sito non blocca gli altri |
-| **Filtro InPA** | Esclude automaticamente bandi con "Funzionario", "Categoria D", ecc. |
-| **Retry Telegram** | Fino a 3 tentativi con backoff progressivo in caso di errore di rete |
-
----
-
-## 🛡️ Sicurezza
-
-- Il file `.env` è in `.gitignore` — non verrà mai committato
-- I token Telegram sono letti solo da variabili d'ambiente, mai hardcoded

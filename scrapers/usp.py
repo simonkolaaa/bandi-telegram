@@ -1,25 +1,30 @@
 import asyncio
-import re
 import logging
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+import re
+import httpx
 
-from core.config import USP_FEEDS, USP_URLS, KEYWORDS_USP, PAGE_TIMEOUT
-from core.db import is_alert_sent, mark_alert_sent
-from core.notifier import send_telegram_message
+from core.config import KEYWORDS_USP, USP_FEEDS, USP_URLS
 from core.helpers import (
     fetch_rss_items,
     find_matching_keywords,
-    format_telegram_alert,
     is_navigation_noise,
     is_recent,
+    passes_recruitment_gates,
 )
-from core.js_snippets import JS_COLLECT_LINKS
+from core.html_parser import fetch_many_html
+from core.state import StateManager
 
 log = logging.getLogger("bandi-monitor.usp")
 
 
-async def _process_usp_items(items: list[dict], target: str) -> int:
-    sent = 0
+def _filter_usp_items(
+    items: list[dict],
+    state: StateManager,
+    seen_in_cycle: set[str],
+) -> tuple[int, list[dict]]:
+    filtered = 0
+    candidates: list[dict] = []
+
     for item in items:
         title    = (item.get("title") or item.get("text") or "").strip()
         href     = (item.get("href") or "").strip()
@@ -29,69 +34,98 @@ async def _process_usp_items(items: list[dict], target: str) -> int:
         if is_navigation_noise(title, href):
             continue
 
-        # Se proviene dal sito regionale generale (www.istruzioneer.gov.it),
-        # verifica che riguardi Rimini o sia un interpello/bando di interesse
-        search_blob = f"{title} {content}"
-        matched = find_matching_keywords(search_blob, KEYWORDS_USP)
+        matched = passes_recruitment_gates(
+            title,
+            content,
+            KEYWORDS_USP,
+            exclude_keywords=None,
+            native_recruitment=False,
+            allow_interpello_only=True,
+        )
         if not matched:
             continue
 
+        search_blob = f"{title} {content}"
         if "www.istruzioneer.gov.it" in href and "rn.istruzioneer.gov.it" not in href:
-            if "rimini" not in search_blob.lower() and not find_matching_keywords(title, ["B-16", "B16", "ADSS", "Interpello"]):
+            if "rimini" not in search_blob.lower() and not find_matching_keywords(
+                title, ["B-16", "B16", "B016", "ADSS", "Interpello"]
+            ):
                 continue
 
         if not is_recent(date_str, title):
-            log.debug(f"[{target}] SKIP (troppo vecchio): {title[:80]}")
             continue
 
         slug = re.sub(r"\s+", " ", title.lower()[:120])
         identifier = f"usp::{slug}"
-        if is_alert_sent(identifier):
+        if identifier in seen_in_cycle:
+            continue
+        seen_in_cycle.add(identifier)
+        filtered += 1
+
+        if state.is_alert_sent(identifier):
             continue
 
-        msg = format_telegram_alert(
-            header="USP Rimini — Nuovo Avviso/Interpello",
-            emoji="🎓",
-            title=title,
-            href=href,
-            matched_kw=matched,
-            date_str=date_str,
-            preview=content,
-            hashtags="#usp #interpello #scuola #rimini",
-        )
-        await send_telegram_message(msg)
-        mark_alert_sent(identifier)
-        sent += 1
-        log.info(f"[{target}] ✅ Notificato: {title[:80]}")
-    return sent
+        candidates.append({
+            "identifier": identifier,
+            "target": "USP Rimini",
+            "header": "USP Rimini — Nuovo Avviso/Interpello",
+            "emoji": "🎓",
+            "title": title,
+            "href": href,
+            "matched_kw": matched,
+            "dateStr": date_str,
+            "ente": "USP Rimini",
+            "scadenza": "",
+            "preview": content,
+            "hashtags": "#usp #interpello #scuola #rimini",
+        })
+
+    return filtered, candidates
 
 
-async def check_usp_rimini(page) -> int:
+async def check_usp_rimini(client: httpx.AsyncClient, state: StateManager) -> dict:
     target = "USP Rimini"
-    sent = 0
+    raw_count = 0
+    filtered_count = 0
+    candidates: list[dict] = []
+    errors: list[str] = []
+    seen_in_cycle: set[str] = set()
+    sources_ok = 0
 
-    # 1. Lettura veloce Feed RSS (stile school-feed-monitor)
-    for feed_url in USP_FEEDS:
+    # 1. Feed RSS nativi in parallelo
+    async def _fetch_feed(url: str):
         try:
-            log.info(f"[{target}] RSS → {feed_url}")
-            rss_items = await fetch_rss_items(feed_url)
-            sent += await _process_usp_items(rss_items, target)
+            log.info(f"[{target}] RSS → {url}")
+            return url, await fetch_rss_items(url, client=client), None
         except Exception as exc:
-            log.warning(f"[{target}] Errore RSS su {feed_url}: {exc}")
+            log.warning(f"[{target}] Errore RSS su {url}: {exc}")
+            return url, [], f"RSS {url}: {exc}"
 
-    # 2. Scansione pagine HTML / Albo Pretorio / Ricerche mirate
-    for url in USP_URLS:
-        try:
-            log.info(f"[{target}] HTML → {url}")
-            await page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
-            await page.wait_for_timeout(1500)
+    rss_outcomes = await asyncio.gather(*(_fetch_feed(u) for u in USP_FEEDS))
+    for _, rss_items, err in rss_outcomes:
+        if err:
+            errors.append(err)
+        else:
+            sources_ok += 1
+            raw_count += len(rss_items)
+            flt, cands = _filter_usp_items(rss_items, state, seen_in_cycle)
+            filtered_count += flt
+            candidates.extend(cands)
 
-            items = await page.evaluate(JS_COLLECT_LINKS)
-            sent += await _process_usp_items(items, target)
+    # 2. Pagine HTML in concorrenza (puro httpx + BeautifulSoup)
+    html_results, html_errors = await fetch_many_html(client, USP_URLS, target_label=target)
+    errors.extend(html_errors)
+    for _, items in html_results:
+        sources_ok += 1
+        raw_count += len(items)
+        flt, cands = _filter_usp_items(items, state, seen_in_cycle)
+        filtered_count += flt
+        candidates.extend(cands)
 
-        except PlaywrightTimeoutError:
-            log.warning(f"[{target}] Timeout su {url} — salto.")
-        except Exception as exc:
-            log.error(f"[{target}] Errore su {url}: {exc}")
-
-    return sent
+    return {
+        "raw": raw_count,
+        "filtered": filtered_count,
+        "candidates": candidates,
+        "errors": errors,
+        "ok": sources_ok > 0,
+    }
