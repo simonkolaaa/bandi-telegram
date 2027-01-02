@@ -6,7 +6,7 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
 GEMINI_API_KEY     = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL       = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+GEMINI_MODEL       = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 AI_MIN_SCORE       = 6
 
 CHECK_INTERVAL_SECONDS = 43200  # 12 ore (usato solo in modalità daemon locale opzionale)

@@ -25,7 +25,7 @@ Sistema leggero in Python (**100% `httpx` + `BeautifulSoup`**, senza browser hea
    - **Cancello B (`KEYWORDS`)**: matching regex a parola intera sulle keyword di profilo/ruolo.
 2. **Blacklist frasale anti-rumore PA (`PA_NOISE_EXCLUSIONS`)**: blocca automaticamente avvisi di orari sportello/viabilità, saldi IMU/TARI, bilanci, determine di liquidazione/affidamento diretto, forniture e gare d'appalto senza penalizzare avvisi reali come *"Calendario e orari prove scritte Concorso..."*.
 3. **Filtro geografico e temporale**: solo enti della **Provincia di Rimini + Gabicce Mare** (`GEO_RIMINI_TERMS`) e avvisi pubblicati negli ultimi **15 giorni** (`MAX_ITEM_AGE_DAYS`).
-4. **Giudice AI opzionale (`core/ai_judge.py`)**: se imposti `GEMINI_API_KEY` (default `gemini-2.5-flash`), i nuovi bandi vengono valutati in batch via REST API (modalità **fail-open**): solo i bandi reali accessibili con diploma (`score >= 6`) vengono promossi con intestazione `🤖 AI {score}/10 — {summary}`.
+4. **Giudice AI opzionale (`core/ai_judge.py`)**: se imposti `GEMINI_API_KEY` (default `gemini-3.5-flash-lite`), i nuovi bandi vengono valutati in batch via REST API (modalità **fail-open**): solo i bandi reali accessibili con diploma (`score >= 6`) vengono promossi con intestazione `🤖 AI {score}/10 — {summary}`.
 
 ---
 
@@ -41,7 +41,7 @@ TELEGRAM_BOT_TOKEN=123456789:AAxxxxxxxxxxxxxxxxxxxxxxxx
 TELEGRAM_CHAT_ID=987654321
 # Opzionale — attiva il giudice AI Gemini (fail-open):
 # GEMINI_API_KEY=AIza...
-# GEMINI_MODEL=gemini-2.5-flash
+# GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 Comandi disponibili:

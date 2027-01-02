@@ -66,7 +66,7 @@ async def filter_candidates_with_ai(
     if not key:
         return candidates
 
-    mdl = (model or GEMINI_MODEL or "gemini-2.5-flash").strip()
+    mdl = (model or GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
     url = _GEMINI_URL_TMPL.format(model=mdl)
 
     payload_items = [
@@ -105,6 +105,7 @@ async def filter_candidates_with_ai(
             json=body,
         )
         resp.raise_for_status()
+        log.info(f"[AI-Judge] Gemini OK (HTTP 200) — modello={mdl}, candidati={len(candidates)}")
         data = resp.json()
         raw_text = (
             data.get("candidates", [{}])[0]

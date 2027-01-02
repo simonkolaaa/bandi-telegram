@@ -314,7 +314,11 @@ class TestAiJudge(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.post = AsyncMock(return_value=fake_resp)
 
-        out = asyncio.run(filter_candidates_with_ai(cands, client=fake_client, api_key="fake-key"))
+        with self.assertLogs("bandi-monitor.ai", level="INFO") as cm:
+            out = asyncio.run(filter_candidates_with_ai(cands, client=fake_client, api_key="fake-key"))
+        called_url = fake_client.post.call_args.args[0]
+        self.assertIn("models/gemini-3.5-flash-lite:generateContent", called_url)
+        self.assertTrue(any("Gemini OK (HTTP 200)" in line for line in cm.output))
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["ai_badge"], "🤖 AI 9/10 — Istruttore Informatico Cat. C, diploma")
 
