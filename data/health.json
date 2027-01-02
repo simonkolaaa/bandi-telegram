@@ -1,5 +1,5 @@
 {
-  "last_cycle_at": "2027-01-01T22:19:16Z",
+  "last_cycle_at": "2027-01-02T12:01:04Z",
   "last_weekly_heartbeat_at": null,
   "targets": {
     "comuni": {
@@ -7,7 +7,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": null,
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 407
     },
     "gobetti": {
@@ -15,7 +15,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": null,
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 207
     },
     "ic": {
@@ -23,7 +23,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": null,
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 1133
     },
     "inpa-locale": {
@@ -31,7 +31,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": "2027-01-01T22:13:26Z",
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 12
     },
     "inpa-polizia": {
@@ -39,7 +39,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": "2027-01-01T22:13:26Z",
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 1
     },
     "polizia": {
@@ -47,7 +47,7 @@
       "last_alert_at": null,
       "last_error": null,
       "last_failure_alert_at": null,
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 132
     },
     "usp": {
@@ -55,7 +55,7 @@
       "last_alert_at": "2027-01-01T22:12:45Z",
       "last_error": null,
       "last_failure_alert_at": null,
-      "last_ok_at": "2027-01-01T22:19:16Z",
+      "last_ok_at": "2027-01-02T12:01:04Z",
       "last_raw_count": 51
     }
   },
